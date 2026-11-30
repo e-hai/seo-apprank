@@ -487,6 +487,11 @@ h1,h2,h3{color:var(--ink);letter-spacing:-.02em}
 .seg:hover{color:var(--ink)}
 .seg.active{background:var(--surface);color:var(--accent);box-shadow:var(--shadow)}
 
+/* Code blocks (data-API page) */
+pre{background:#0f172a;color:#e2e8f0;padding:16px 18px;border-radius:12px;overflow-x:auto;font-size:.82rem;line-height:1.6;margin:0 0 14px}
+pre code{background:none;color:inherit;padding:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.86em;background:var(--bg);padding:2px 6px;border-radius:5px}
+
 /* Table */
 .table-scroll{overflow-x:auto;border:1px solid var(--line);border-radius:var(--radius-sm)}
 table.rank{width:100%;border-collapse:collapse;font-size:.9rem;min-width:720px}
@@ -1188,6 +1193,10 @@ INSIGHTS = [
     ("app-store-fees", "App Store &amp; Google Play fees: what you actually keep"),
     ("how-rankings-work", "How App Store and Google Play rankings are calculated"),
     ("chart-history-us", "US App Store Top Free: chart history and movement"),
+    ("new-entries-this-week", "Apps new to the Top 30 this week"),
+    ("games-charts", "Games inside the app charts"),
+    ("app-store-vs-google-play", "App Store vs Google Play, same day"),
+    ("chart-data-api", "Using the chart data: endpoints and fields"),
 ]
 
 
@@ -1625,6 +1634,438 @@ def write_history_page(out_root: str, date: str, rows: list[dict], trend: dict) 
                           _insight_page("chart-history-us", title, desc, body, jsonld, date), out_root)
 
 
+PRIORITY_MARKETS = ["us", "gb", "de", "jp", "kr", "ca", "au", "br", "id", "mx", "vn", "in"]
+
+
+def _rows_of(fetched, store, market, chart, genre):
+    for (s, m, c, g), data in fetched:
+        if s == store and m == market and c == chart and g == genre:
+            return data.get("rows", [])
+    return []
+
+
+def write_new_entries_page(out_root: str, date: str, fetched, trend_cache: dict) -> str:
+    """本周新晋：跨市场比对 trend 首次出现日期，全部来自真实采样。"""
+    base = C.SITE["base_url"]
+    scans = 0
+    scans_with_data = 0
+    entries = {}
+    first_date_all = None
+    last_date_all = None
+    for store in C.ALL_STORES:
+        for m in PRIORITY_MARKETS:
+            tk = f"{store}:{m}:free"
+            tr = trend_cache.get(tk, {}).get("trends", {})
+            scans += 1
+            dates = sorted({p["date"] for s in tr.values() for p in s if p.get("date")})
+            if not dates:
+                continue
+            scans_with_data += 1
+            last = dates[-1]
+            first = dates[0]
+            cutoff = (datetime.strptime(last, "%Y-%m-%d") - timedelta(days=7)).strftime("%Y-%m-%d")
+            first_date_all = min(first_date_all or first, first)
+            last_date_all = max(last_date_all or last, last)
+            for app_id, series in tr.items():
+                pts = [p for p in series if p.get("best_rank") and p.get("date")]
+                if not pts:
+                    continue
+                pts.sort(key=lambda p: p["date"])
+                if pts[0]["date"] < cutoff:
+                    continue
+                key = (store, app_id)
+                rec = entries.setdefault(key, {
+                    "name": pts[-1].get("name") or "",
+                    "store": store,
+                    "first": pts[0]["date"],
+                    "best": 999,
+                    "markets": set(),
+                })
+                rec["first"] = min(rec["first"], pts[0]["date"])
+                rec["best"] = min(rec["best"], min(p["best_rank"] for p in pts))
+                rec["markets"].add(m)
+
+    rows_out = sorted(entries.values(), key=lambda r: (r["first"], r["best"]))
+    n_apps = len(rows_out)
+    multi = sum(1 for r in rows_out if len(r["markets"]) >= 3)
+
+    def mk(code):
+        return C.market_name(code, "en")
+
+    def store_label(s):
+        return "App Store" if s == "app_store" else "Google Play"
+
+    def badge(n):
+        return f'<span class="rk">{n}</span>' if n <= 999 else '<span class="move flat">—</span>'
+
+    body_rows = "".join(
+        f'<tr><td><div class="app-cell"><span class="app-logo">{html.escape((r["name"] or "?")[:1].upper())}</span>'
+        f'<div><div class="app-name">{html.escape(r["name"])}</div>'
+        f'<div class="app-dev">{html.escape(store_label(r["store"]))}</div></div></div></td>'
+        f'<td>{html.escape(r["first"])}</td>'
+        f'<td>{badge(r["best"])}</td>'
+        f'<td>{len(r["markets"])}</td>'
+        f'<td>{html.escape(", ".join(mk(x) for x in sorted(r["markets"])))}</td></tr>'
+        for r in rows_out[:40]
+    ) or '<tr class="empty-row"><td colspan="5">No new entries in this week across the scanned charts.</td></tr>'
+
+    body = f"""
+  <section class="hero">
+    <span class="hero-eyebrow">Insights · New entries</span>
+    <h1>Apps new to the Top 30 this week, across {len(PRIORITY_MARKETS)} markets</h1>
+    <p class="hero-sub">A chart debut is the earliest public signal that a launch, a featuring push or a paid burst is working. We scan the free chart in {len(PRIORITY_MARKETS)} storefronts on both stores, compare each app's first appearance date against today, and list everything that entered during the last seven days.</p>
+    <div class="meta-row">
+      <span class="meta-pill"><span class="dot"></span>Updated {html.escape(date)}</span>
+      <span class="meta-pill"><span class="dot"></span>{scans_with_data}/{scans} charts scanned</span>
+      <span class="meta-pill"><span class="dot"></span>Data through {html.escape(last_date_all or date)}</span>
+    </div>
+  </section>
+
+  <div class="stat-grid">
+    <div class="stat"><div class="stat-k">New apps this week</div><div class="stat-v accent">{n_apps}</div>
+      <div class="stat-s">first Top 30 appearance in the last 7 sampled days</div></div>
+    <div class="stat"><div class="stat-k">Entered 3+ markets</div><div class="stat-v">{multi}</div>
+      <div class="stat-s">simultaneous or near-simultaneous launches</div></div>
+    <div class="stat"><div class="stat-k">Charts scanned</div><div class="stat-v">{scans_with_data}</div>
+      <div class="stat-s">free charts, App Store + Google Play</div></div>
+    <div class="stat"><div class="stat-k">History start</div>
+      <div class="stat-v" style="font-size:1.0rem">{html.escape(first_date_all or "—")}</div>
+      <div class="stat-s">earliest sample available from the source</div></div>
+  </div>
+
+  <section class="panel">
+    <div class="panel-head"><div><h2>Everything that entered this week</h2>
+      <p class="panel-sub">Ordered by first appearance. "Markets" counts how many storefronts the app reached, not how many it was checked in.</p></div></div>
+    <div class="table-scroll"><table class="rank"><thead><tr>
+      <th>App</th><th>First seen</th><th>Best since</th><th>Markets</th><th>Where</th>
+      </tr></thead><tbody>{body_rows}</tbody></table></div>
+  </section>
+
+  <section class="panel prose">
+    <h2>What counts as new, and what does not</h2>
+    <p><b>New means new to the Top 30 sample</b>, not new to the store. An app that has existed for two years and finally reaches position 28 appears here. The distinction matters: chart entry is a distribution event, not a launch event.</p>
+    <p><b>Re-entries are included.</b> If an app dropped below the Top 30 cutoff and came back inside the seven-day window, its first appearance date looks recent even though the app is old. Cross-check the chart page's "Change" column — a genuine debut is usually marked as new with no previous rank at all.</p>
+    <p><b>Absence is not evidence.</b> Not appearing in this table says nothing about an app's installs: it only means it was below position 30 in every scanned chart on every sampled day.</p>
+    <p>Cross-market launches are the interesting row: an app entering three or more storefronts inside a week is running a coordinated release rather than organic pickup. For the mechanics behind that, see <a href="{base}/insights/how-rankings-work/">how rankings work</a>.</p>
+  </section>
+"""
+    title = f"New App Store & Google Play Top 30 entries this week ({html.escape(last_date_all or date)})"
+    desc = (f"Apps that entered the free Top 30 in {len(PRIORITY_MARKETS)} markets on the App Store and Google Play during "
+            f"the last seven sampled days: {n_apps} new entries, {multi} launched in three or more markets.")
+    jsonld = json.dumps(_article_jsonld("new-entries-this-week",
+                                        "Apps new to the Top 30 this week", desc, date))
+    return _write_insight("new-entries-this-week",
+                          _insight_page("new-entries-this-week", title, desc, body, jsonld, date), out_root)
+
+
+def write_games_page(out_root: str, date: str, fetched) -> str:
+    """游戏榜页：总榜里有多少游戏、游戏榜各市场领先者、两者的差。"""
+    base = C.SITE["base_url"]
+    as_all = _rows_of(fetched, "app_store", "us", "free", None)
+    as_game = _rows_of(fetched, "app_store", "us", "free", C.GENRE_BY_STORE.get("app_store"))
+    gp_all = _rows_of(fetched, "play", "us", "free", None)
+    gp_game = _rows_of(fetched, "play", "us", "free", C.GENRE_BY_STORE.get("play"))
+
+    def norm_name(n):
+        return re.sub(r"[^a-z0-9]", "", (n or "").lower())
+
+    as_all_map = {norm_name(r.get("name")): r for r in as_all}
+    gp_all_map = {norm_name(r.get("name")): r for r in gp_all}
+
+    inside_as = [(as_all_map.get(norm_name(r.get("name"))), r) for r in as_game]
+    inside_as = [(a, g) for a, g in inside_as if a]
+    inside_gp = [(gp_all_map.get(norm_name(r.get("name"))), r) for r in gp_game]
+    inside_gp = [(a, g) for a, g in inside_gp if a]
+
+    def badge(n):
+        return f'<span class="rk">{n}</span>' if n else '<span class="move flat">—</span>'
+
+    inside_rows = "".join(
+        f'<tr><td><div class="app-cell"><span class="app-logo">{html.escape((g.get("name") or "?")[:1].upper())}</span>'
+        f'<div><div class="app-name">{html.escape(g.get("name") or "")}</div>'
+        f'<div class="app-dev">{html.escape(g.get("developer") or "—")}</div></div></div></td>'
+        f'<td>{badge(a.get("curr_rank"))}</td><td>{badge(g.get("curr_rank"))}</td>'
+        f'<td>{badge(g.get("prev_rank"))}</td></tr>'
+        for a, g in inside_as[:12]
+    ) or '<tr class="empty-row"><td colspan="4">No games chart data in this build.</td></tr>'
+
+    market_rows = []
+    for m in PRIORITY_MARKETS:
+        ag = _rows_of(fetched, "app_store", m, "free", C.GENRE_BY_STORE.get("app_store"))
+        pg = _rows_of(fetched, "play", m, "free", C.GENRE_BY_STORE.get("play"))
+        a1 = ag[0] if ag else None
+        p1 = pg[0] if pg else None
+        market_rows.append(
+            f'<tr><td class="mkt">{html.escape(C.market_name(m, "en"))}</td>'
+            f'<td>{html.escape((a1 or {}).get("name") or "—")}</td>'
+            f'<td>{html.escape((a1 or {}).get("developer") or "—")}</td>'
+            f'<td>{html.escape((p1 or {}).get("name") or "—")}</td>'
+            f'<td>{html.escape((p1 or {}).get("developer") or "—")}</td></tr>'
+        )
+
+    # 跨市场同款游戏：统计出现最多的 #1
+    ones = {}
+    for m in PRIORITY_MARKETS:
+        for store, label in (("app_store", "App Store"), ("play", "Google Play")):
+            rows = _rows_of(fetched, store, m, "free", C.GENRE_BY_STORE.get(store))
+            if rows:
+                k = norm_name(rows[0].get("name"))
+                rec = ones.setdefault(k, {"name": rows[0].get("name"), "n": 0, "where": []})
+                rec["n"] += 1
+                rec["where"].append(f'{label[:2]}·{C.market_name(m, "en")}')
+    repeat = sorted([v for v in ones.values() if v["n"] >= 3], key=lambda x: -x["n"])
+
+    total_all = len(as_all) + len(gp_all)
+    share = round(100 * (len(inside_as) + len(inside_gp)) / max(total_all, 1))
+    body = f"""
+  <section class="hero">
+    <span class="hero-eyebrow">Insights · Games</span>
+    <h1>Games inside the app charts: how much of the Top 30 is actually games</h1>
+    <p class="hero-sub">Game charts are a subset of the same computation as the overall chart, so the interesting question is not who leads games — it is how many games cross into the overall Top 30, and which titles do it in more than one market at once.</p>
+    <div class="meta-row">
+      <span class="meta-pill"><span class="dot"></span>Updated {html.escape(date)}</span>
+      <span class="meta-pill"><span class="dot"></span>App Store 6014 · Play GAME</span>
+      <span class="meta-pill"><span class="dot"></span>{len(PRIORITY_MARKETS)} markets</span>
+    </div>
+  </section>
+
+  <div class="stat-grid">
+    <div class="stat"><div class="stat-k">Games in overall Top 30</div>
+      <div class="stat-v accent">{len(inside_as) + len(inside_gp)}</div>
+      <div class="stat-s">{len(inside_as)} App Store · {len(inside_gp)} Google Play</div></div>
+    <div class="stat"><div class="stat-k">Share of all top slots</div><div class="stat-v">{share}%</div>
+      <div class="stat-s">across both US free charts</div></div>
+    <div class="stat"><div class="stat-k">Games chart leaders</div><div class="stat-v">{len(as_game)} / {len(gp_game)}</div>
+      <div class="stat-s">rows available per chart</div></div>
+    <div class="stat"><div class="stat-k">Repeated #1 games</div><div class="stat-v">{len(repeat)}</div>
+      <div class="stat-s">leading 3+ markets at once</div></div>
+  </div>
+
+  <section class="panel">
+    <div class="panel-head"><div><h2>App Store: games that made the overall Top 30</h2>
+      <p class="panel-sub">Every app in the US games chart that also appears in the US overall chart, with both positions.</p></div></div>
+    <div class="table-scroll"><table class="rank"><thead><tr>
+      <th>App</th><th>Overall rank</th><th>Games rank</th><th>Previous rank</th>
+      </tr></thead><tbody>{inside_rows}</tbody></table></div>
+    <p class="muted-sm">A game near position 1 in the games chart but absent from the overall table is simply not large enough to cross the general cutoff — normal, not a data gap.</p>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><div><h2>Who leads games in each market</h2>
+      <p class="panel-sub">Position 1 of the free games chart, App Store and Google Play, for the twelve markets we track.</p></div></div>
+    <div class="table-scroll"><table class="matrix"><thead><tr>
+      <th>Market</th><th>App Store #1</th><th>Developer</th><th>Google Play #1</th><th>Developer</th>
+      </tr></thead><tbody>{"".join(market_rows)}</tbody></table></div>
+  </section>
+
+  <section class="panel prose">
+    <h2>Why games dominance is a trap for new apps</h2>
+    <p>Games fill a large share of overall top slots because they optimise for install velocity, which is what the chart measures. A non-game app competing on the same signal is competing against studios that buy installs at scale — a race with a known, expensive price.</p>
+    <p>The practical answer is not to fight for the overall chart. Genre and category charts, plus smaller storefronts, are where a mid-sized app can hold a visible position: <a href="{base}/app_store/us/top/free/6014/">US Games</a> versus <a href="{base}/app_store/us/top/free/">US Top Free</a>, and <a href="{base}/ja/app_store/jp/top/free/">Japan</a> versus the US for the same title.</p>
+    <p>Repeat leaders are worth watching: the same game holding position 1 in three or more markets is usually a global launch with synchronized featuring, not a regional hit. <a href="{base}/insights/how-rankings-work/">How the rank is computed</a> explains the signals behind both cases.</p>
+  </section>
+"""
+    title = "Games in the app charts: how much of the Top 30 is games"
+    desc = (f"{len(inside_as) + len(inside_gp)} games cross into the US overall Top 30 ({share}% of top slots), "
+            f"plus the #1 free game in {len(PRIORITY_MARKETS)} markets on both stores and the titles leading several markets at once.")
+    jsonld = json.dumps(_article_jsonld("games-charts", "Games inside the app charts", desc, date))
+    return _write_insight("games-charts",
+                          _insight_page("games-charts", title, desc, body, jsonld, date), out_root)
+
+
+def write_compare_page(out_root: str, date: str, fetched) -> str:
+    """App Store vs Google Play：同一天、同一市场、同样 30 个位置的差异。"""
+    base = C.SITE["base_url"]
+    as_rows = _rows_of(fetched, "app_store", "us", "free", None)
+    gp_rows = _rows_of(fetched, "play", "us", "free", None)
+
+    def norm(n):
+        return re.sub(r"[^a-z0-9]", "", (n or "").lower())
+
+    as_map = {norm(r.get("name")): r for r in as_rows}
+    gp_map = {norm(r.get("name")): r for r in gp_rows}
+    both = [as_map[k] for k in as_map if k in gp_map]
+    only_as = [r for k, r in as_map.items() if k not in gp_map]
+    only_gp = [r for k, r in gp_map.items() if k not in as_map]
+
+    def avg_rating(rows):
+        vals = [r.get("rating") for r in rows if r.get("rating")]
+        return round(sum(vals) / len(vals), 2) if vals else 0
+
+    def med_count(rows):
+        vals = sorted(r.get("rating_count") or 0 for r in rows)
+        return vals[len(vals) // 2] if vals else 0
+
+    def top_dev(rows):
+        devs = {}
+        for r in rows:
+            d = r.get("developer") or "—"
+            devs[d] = devs.get(d, 0) + 1
+        if not devs:
+            return "—", 0
+        d = max(devs, key=devs.get)
+        return d, devs[d]
+
+    as_dev, as_dev_n = top_dev(as_rows)
+    gp_dev, gp_dev_n = top_dev(gp_rows)
+    overlap = len(both)
+    body_rows = "".join(
+        f'<tr><td><div class="app-cell"><span class="app-logo">{html.escape((r.get("name") or "?")[:1].upper())}</span>'
+        f'<div><div class="app-name">{html.escape(r.get("name") or "")}</div>'
+        f'<div class="app-dev">{html.escape(r.get("developer") or "—")}</div></div></div></td>'
+        f'<td><span class="rk">{r.get("curr_rank")}</span></td>'
+        f'<td><span class="rk">{gp_map[norm(r.get("name"))].get("curr_rank")}</span></td>'
+        f'<td>{abs((r.get("curr_rank") or 0) - (gp_map[norm(r.get("name"))].get("curr_rank") or 0))}</td></tr>'
+        for r in sorted(both, key=lambda x: x.get("curr_rank") or 99)[:20]
+    ) or '<tr class="empty-row"><td colspan="4">No shared apps in this build.</td></tr>'
+
+    def short_list(rows, cls):
+        if not rows:
+            return '<p class="muted-sm">No data.</p>'
+        items = "".join(
+            f'<li>{html.escape(r.get("name") or "")} <span class="muted-sm">· {html.escape(r.get("developer") or "")}</span></li>'
+            for r in sorted(rows, key=lambda x: x.get("curr_rank") or 99)[:10]
+        )
+        return f'<ul class="{cls}">{items}</ul>'
+
+    body = f"""
+  <section class="hero">
+    <span class="hero-eyebrow">Insights · Comparison</span>
+    <h1>App Store vs Google Play: the same market, the same day</h1>
+    <p class="hero-sub">Two stores, one storefront, thirty positions each. The overlap tells you how much of the demand is platform-agnostic; the differences tell you where each platform's audience actually is.</p>
+    <div class="meta-row">
+      <span class="meta-pill"><span class="dot"></span>Snapshot {html.escape(date)}</span>
+      <span class="meta-pill"><span class="dot"></span>United States · Top Free</span>
+    </div>
+  </section>
+
+  <div class="stat-grid">
+    <div class="stat"><div class="stat-k">Shared apps</div><div class="stat-v accent">{overlap}</div>
+      <div class="stat-s">of {len(as_rows)} App Store and {len(gp_rows)} Play positions</div></div>
+    <div class="stat"><div class="stat-k">App Store only</div><div class="stat-v">{len(only_as)}</div>
+      <div class="stat-s">no Play listing in the Top 30</div></div>
+    <div class="stat"><div class="stat-k">Play only</div><div class="stat-v">{len(only_gp)}</div>
+      <div class="stat-s">no App Store listing in the Top 30</div></div>
+    <div class="stat"><div class="stat-k">Avg rating</div><div class="stat-v">{avg_rating(as_rows)} / {avg_rating(gp_rows)}</div>
+      <div class="stat-s">App Store / Google Play</div></div>
+    </div>
+
+  <section class="panel">
+    <div class="panel-head"><div><h2>Apps in both charts</h2>
+      <p class="panel-sub">Ranked by App Store position. The last column is the position gap between the two stores.</p></div></div>
+    <div class="table-scroll"><table class="rank"><thead><tr>
+      <th>App</th><th>App Store</th><th>Google Play</th><th>Gap</th>
+      </tr></thead><tbody>{body_rows}</tbody></table></div>
+  </section>
+
+  <div class="two-col">
+    <section class="panel prose"><h2>Only on the App Store</h2>{short_list(only_as, "plain")}
+      <p class="muted-sm">Typically subscription-first consumer apps and Apple-ecosystem utilities.</p></section>
+    <section class="panel prose"><h2>Only on Google Play</h2>{short_list(only_gp, "plain")}
+      <p class="muted-sm">Typically Android-first utilities, emulators and sideload-adjacent tooling.</p></section>
+  </div>
+
+  <section class="panel">
+    <div class="panel-head"><div><h2>Concentration and rating scale</h2>
+      <p class="panel-sub">How few publishers hold the top slots, and how rating volume differs across stores.</p></div></div>
+    <div class="table-scroll"><table class="matrix"><thead><tr>
+      <th>Measure</th><th>App Store</th><th>Google Play</th></tr></thead><tbody>
+      <tr><td class="mkt">Median rating count</td><td>{med_count(as_rows):,}</td><td>{med_count(gp_rows):,}</td></tr>
+      <tr><td class="mkt">Average rating</td><td>{avg_rating(as_rows)}</td><td>{avg_rating(gp_rows)}</td></tr>
+      <tr><td class="mkt">Most titles by one developer</td><td>{html.escape(as_dev)} ({as_dev_n})</td><td>{html.escape(gp_dev)} ({gp_dev_n})</td></tr>
+      <tr><td class="mkt">Distinct developers in Top 30</td><td>{len({r.get("developer") for r in as_rows})}</td><td>{len({r.get("developer") for r in gp_rows})}</td></tr>
+      </tbody></table></div>
+    <p class="muted-sm">Rating counts are store-reported totals, not per-market figures — the same app can carry the same global count in every storefront.</p>
+  </section>
+
+  <section class="panel prose">
+    <h2>What the gap means for a launch</h2>
+    <p>An app in both charts with a gap of more than ten positions is underperforming on one platform relative to the other, which is usually a product or pricing difference rather than a distribution one. A gap under three positions suggests the audience is genuinely symmetric and a single launch plan works.</p>
+    <p>Apps appearing on one side only are the more useful signal: they mark where a port is missing. For a developer already ranked well on one store, the other store's Top 30 is a list of what the missing audience looks like.</p>
+    <p>Related: <a href="{base}/insights/how-rankings-work/">how each store computes rank</a>, <a href="{base}/insights/chart-history-us/">US App Store Top Free history</a>, <a href="{base}/app_store/us/top/free/">today's App Store chart</a>, <a href="{base}/play/us/top/free/">today's Play chart</a>.</p>
+  </section>
+"""
+    title = "App Store vs Google Play Top Free: same market, same day"
+    desc = (f"US Top Free compared across both stores on {date}: {overlap} shared apps, {len(only_as)} App Store-only, "
+            f"{len(only_gp)} Play-only, plus rating scale and publisher concentration per platform.")
+    jsonld = json.dumps(_article_jsonld("app-store-vs-google-play",
+                                        "App Store vs Google Play, same market", desc, date))
+    return _write_insight("app-store-vs-google-play",
+                          _insight_page("app-store-vs-google-play", title, desc, body, jsonld, date), out_root)
+
+
+def write_api_page(out_root: str, date: str, n_urls: int) -> str:
+    """数据接口说明页：给开发者的可引用入口，也是外链投放的落地页。"""
+    base = C.SITE["base_url"]
+    api = C.API_BASE
+    body = f"""
+  <section class="hero">
+    <span class="hero-eyebrow">Insights · Data</span>
+    <h1>Using the chart data: endpoints, fields, and what they cannot tell you</h1>
+    <p class="hero-sub">Every chart on this site comes from one public dataset of daily App Store and Google Play samples. This page documents how to consume it directly, what each field means, and the four ways people misread it.</p>
+    <div class="meta-row">
+      <span class="meta-pill"><span class="dot"></span>Updated {html.escape(date)}</span>
+      <span class="meta-pill"><span class="dot"></span>JSON over HTTPS · no key</span>
+      <span class="meta-pill"><span class="dot"></span>Free with attribution</span>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><div><h2>Endpoints</h2>
+      <p class="panel-sub">Three shapes cover everything: the date list, a dated snapshot, and a per-chart history.</p></div></div>
+    <div class="table-scroll"><table class="rank"><thead><tr>
+      <th>Endpoint</th><th>Returns</th><th>Use it for</th></tr></thead><tbody>
+      <tr><td><code>/api/dates.json</code></td><td>Latest available sample dates</td><td>Polling for new data</td></tr>
+      <tr><td><code>/api/rankings/{{store}}_{{market}}_{{chart}}_{{date}}.json</code></td>
+        <td>Top 30 rows for one storefront and chart</td><td>Table rendering, daily comparison</td></tr>
+      <tr><td><code>/api/trend/{{store}}_{{market}}_{{chart}}.json</code></td>
+        <td>Per-app best position series</td><td>History, debut detection, volatility</td></tr>
+      </tbody></table></div>
+    <p class="muted-sm">Base URL: <code>{html.escape(api)}</code>. Charts are <code>free</code>, <code>paid</code>, <code>grossing</code>; storefronts use two-letter codes; the games chart adds a genre segment (<code>6014</code> for App Store, <code>GAME</code> for Play).</p>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><div><h2>Fields worth understanding</h2>
+      <p class="panel-sub">The four that change how you interpret everything else.</p></div></div>
+    <div class="table-scroll"><table class="rank"><thead><tr>
+      <th>Field</th><th>Meaning</th><th>Trap</th></tr></thead><tbody>
+      <tr><td><code>curr_rank</code></td><td>Position at sample time</td><td>Not live; by the time you read it the store may have moved it.</td></tr>
+      <tr><td><code>prev_rank</code></td><td>Position in the previous sample</td><td>Null on the first sample of a chart, which is not the same as "new app".</td></tr>
+      <tr><td><code>status</code> / <code>rank_change</code></td><td>New, up, down, flat</td><td>"New" means new to the top 30, not new to the store.</td></tr>
+      <tr><td><code>avg_rank</code> / <code>std_dev</code></td><td>Mean and spread over the tracked window</td><td>Describes presence, not quality; high spread means spike and fade.</td></tr>
+      </tbody></table></div>
+  </section>
+
+  <section class="panel prose">
+    <h2>Example: fetch one chart and spot debutants</h2>
+    <pre><code>curl -s {html.escape(api)}/dates.json | jq '.dates[-1].date'
+curl -s {html.escape(api)}/rankings/app_store_us_free_{date}.json | jq '.rows[] | select(.status=="new") | {{name, curr_rank}}'
+curl -s {html.escape(api)}/trend/app_store_us_free.json | jq '.trends | to_entries[] | select(.value|length==1) | .value[0].name'</code></pre>
+    <p>The first command gives you the newest sample date, so you never hard-code one. The second lists apps new to the top 30 that day. The third lists apps with a single history point — those are your candidates for "entered the chart recently", which is the same logic behind our <a href="{base}/insights/new-entries-this-week/">new entries page</a>.</p>
+  </section>
+
+  <section class="panel prose">
+    <h2>Four ways this data gets misread</h2>
+    <p><b>1. Treating a sample as live.</b> Each snapshot is one point per day. Charts update several times daily on Apple and continuously on Play, so a sample is a floor on volatility, never a ceiling.</p>
+    <p><b>2. Treating absence as a measurement.</b> Position 31 and position 3,000 are both "not in this file". Ranking data is censored at 30 — a structural limitation, not a signal.</p>
+    <p><b>3. Comparing rating counts across marketplaces.</b> Store-reported rating totals are global. Seeing the same count in Japan and Brazil is correct, not a bug.</p>
+    <p><b>4. Reading rank as revenue.</b> The Grossing chart approximates revenue rank; the Free chart does not. A top free position says nothing about earnings — see <a href="{base}/insights/app-store-fees/">store fees</a> for why the revenue question is harder than it looks.</p>
+  </section>
+
+  <section class="panel prose">
+    <h2>Attribution and limits</h2>
+    <p>You may reuse the data, including commercially, with credit to AppRank Index and the snapshot date attached — full terms on the <a href="{base}/license/">license page</a>. Upstream dataset: <a href="https://github.com/e-hai/Appstore_Top_30" rel="nofollow">e-hai/Appstore_Top_30</a>; where its terms are stricter, they prevail.</p>
+    <p>This site currently publishes {n_urls} pages of rendered charts and analysis. The structured data behind them is described on each chart page as a schema.org Dataset, with the same license reference.</p>
+  </section>
+"""
+    title = "Chart data API: endpoints, fields, and misreads"
+    desc = ("How to consume the public App Store and Google Play chart dataset: date list, dated snapshots, per-chart history, "
+            "the four fields that change interpretation, and the four standard misreads.")
+    jsonld = json.dumps(_article_jsonld("chart-data-api", "Using the chart data", desc, date))
+    return _write_insight("chart-data-api",
+                          _insight_page("chart-data-api", title, desc, body, jsonld, date), out_root)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="site")
@@ -1762,6 +2203,10 @@ def main():
                      ("how-rankings-work", write_rankings_page)):
         all_urls.append((fn(out, date), date))
     all_urls.append((write_history_page(out, date, us_free_rows, us_free_trend), date))
+    all_urls.append((write_new_entries_page(out, date, fetched, trend_cache), date))
+    all_urls.append((write_games_page(out, date, fetched), date))
+    all_urls.append((write_compare_page(out, date, fetched), date))
+    all_urls.append((write_api_page(out, date, len(all_urls)), date))
     write_sitemap(all_urls, out)
     write_robots(out)
     write_not_found(out)
