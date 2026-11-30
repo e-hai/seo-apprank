@@ -204,6 +204,8 @@ def dataset_schema(rows: list[dict], date: str, market: str, chart: str, lang: s
         "temporalCoverage": date,
         "spatialCoverage": C.market_name(market, lang),
         "isAccessibleForFree": True,
+        # license 指向本站的数据使用条款页（GSC「資料集結構化資料」提示 license 未填）
+        "license": f"{C.SITE['base_url']}/license/",
         "sameAs": f"{C.API_BASE}/rankings/{C.STORES['app_store']['en']}_{market}_{chart}_{date}.json",
     }
 
@@ -953,6 +955,7 @@ def write_homepage(lang, urls: list[tuple[str, str]], out_root: str, date: str):
   "description":"{html.escape(desc)}",
   "creator":{{"@type":"Organization","name":"{html.escape(C.SITE['name'])}"}},
   "temporalCoverage":"{date}","isAccessibleForFree":true,
+  "license":"{html.escape(C.SITE['base_url'])}/license/",
   "sameAs":"https://e-hai.github.io/Appstore_Top_30/api/"
 }}</script>
 <style>{STYLE}</style>
@@ -1012,6 +1015,59 @@ def write_robots(out_root: str):
     Path(out_root, "robots.txt").write_text(
         "User-agent: *\nAllow: /\nSitemap: " + C.SITE["base_url"] + "/sitemap.xml\n",
         encoding="utf-8")
+
+
+def write_license(out_root: str, updated: str):
+    """数据使用条款页 /license/：作为 Dataset structured data 的 license 目标。"""
+    base = C.SITE["base_url"]
+    t = L.get("en")
+    page = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Data license — AppRank Index</title>
+<meta name="description" content="Terms for reusing AppRank Index ranking data: free to use, credit the source, and note that rankings are point-in-time samples."/>
+<meta name="robots" content="index,follow"/>
+<link rel="canonical" href="{base}/license/"/>
+<script type="application/ld+json">{{"@context":"https://schema.org","@type":"WebPage","name":"Data license — AppRank Index","url":"{base}/license/"}}</script>
+<style>{STYLE}</style>
+</head>
+<body>
+<header class="topbar"><div class="wrap">
+  <a class="brand" href="{base}/"><span class="brand-ico">A</span><span>AppRank<span class="brand-dot">.</span>Index</span></a>
+  <nav class="langnav" aria-label="Language"><a href="{base}/">English</a><a href="{base}/ko/">한국어</a><a href="{base}/ja/">日本語</a><a href="{base}/zh/">中文</a><a href="{base}/tr/">Türkçe</a></nav>
+</div></header>
+<main class="wrap">
+  <section class="hero">
+    <span class="hero-eyebrow">License</span>
+    <h1>Data license for AppRank Index charts</h1>
+    <p class="hero-sub">AppRank Index publishes daily snapshots of public App Store and Google Play chart positions. This page is the license reference for the structured data on every chart page.</p>
+  </section>
+  <section class="card">
+    <h2>What you may do</h2>
+    <p>You may read, quote, reproduce and redistribute the ranking data shown on this site, including for commercial purposes, provided that:</p>
+    <ul>
+      <li>you credit <b>AppRank Index</b> ({base}/) as the source;</li>
+      <li>you keep the snapshot date attached to the figures;</li>
+      <li>you do not present the data as real-time store rankings, because each chart is a point-in-time sample.</li>
+    </ul>
+    <h2>What this license does not cover</h2>
+    <p>App names, icons, screenshots, ratings and other store metadata remain the property of their respective owners and are shown here for identification and comparison only. The license above covers the ranking data and the compilation, not third-party trademarks or content.</p>
+    <h2>Upstream source</h2>
+    <p>Rankings are fetched from the public <a href="https://github.com/e-hai/Appstore_Top_30">e-hai/Appstore_Top_30</a> open dataset, which mirrors the official storefront charts. Where the upstream dataset imposes stricter terms, those terms apply to the underlying data.</p>
+    <h2>No warranty</h2>
+    <p>Data is provided as-is, without warranty of any kind. Chart positions can change at any time and may contain gaps, delays or source-side errors.</p>
+    <p class="hero-sub">Last updated {updated}.</p>
+  </section>
+</main>
+<footer><div class="wrap">{html.escape(t["footer_note"].split("{")[0].strip())} · {html.escape(C.SITE.get("author", "AppRank Index"))}</div></footer>
+</body>
+</html>
+"""
+    d = Path(out_root, "license")
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "index.html").write_text(page, encoding="utf-8")
 
 
 def write_not_found(out_root: str):
@@ -1230,6 +1286,8 @@ def main():
         print(f"[ok] home [{lang}] {h}")
 
     all_urls = home_pages + [u for lang in ["en"] + L.NON_EN_LANGS for u in urls_by_lang[lang]]
+    write_license(out, date)
+    all_urls.append((f"{C.SITE['base_url']}/license/", date))
     write_sitemap(all_urls, out)
     write_robots(out)
     write_not_found(out)
