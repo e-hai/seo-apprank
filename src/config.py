@@ -183,6 +183,9 @@ INDEX_ALLOW_PATHS = {
     "/ja/play/jp/top/free/", "/ko/app_store/kr/top/free/",
     "/ko/play/kr/top/free/", "/zh/app_store/hk/top/free/",
     "/zh/app_store/tw/top/free/", "/tr/app_store/tr/top/free/",
+    # 分析页（原创解释型内容，收敛后的主要增长位）
+    "/insights/app-store-fees/", "/insights/how-rankings-work/",
+    "/insights/chart-history-us/",
 }
 
 def is_indexable(url: str) -> bool:

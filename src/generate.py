@@ -24,7 +24,7 @@ import re
 import sys
 import urllib.request
 import concurrent.futures
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -925,6 +925,20 @@ def write_homepage(lang, urls: list[tuple[str, str]], out_root: str, date: str):
         f'<div class="stat-s">{html.escape(T["stat_snapshot_sub"])}</div></div>',
     ])
     store_panels_html = "\n".join(store_panels)
+    # 分析页只在英文站提供，只在英文首页挂内链（纯静态解释型内容，en only）
+    if lang == "en":
+        insight_cards = "".join(
+            f'<a class="spark-card" href="{C.SITE["base_url"]}/insights/{slug}/" style="text-decoration:none">'
+            f'<div class="insight-label">Analysis</div><h3>{label}</h3></a>'
+            for slug, label in INSIGHTS
+        )
+        insights_panel = ('<section class="panel"><div class="panel-head"><div>'
+                          '<h2>Explainers and chart history</h2>'
+                          '<p class="panel-sub">Original analysis built on the same daily samples: store fees, '
+                          'how ranking works, and three months of US Top Free movement.</p></div></div>'
+                          f'<div class="spark-grid">{insight_cards}</div></section>')
+    else:
+        insights_panel = ""
     # 首页语言切换：各语言首页始终存在
     nav_links = []
     for code in ["en"] + L.NON_EN_LANGS:
@@ -979,6 +993,7 @@ def write_homepage(lang, urls: list[tuple[str, str]], out_root: str, date: str):
   </section>
 
   <div class="stat-grid">{stat_grid}</div>
+  {insights_panel}
 
   {store_panels_html}
 </main>
@@ -1165,6 +1180,451 @@ def _build_hreflang_maps(mode: str) -> dict[tuple, dict[str, str]]:
     return result
 
 
+# ---------------------------------------------------------------------------
+# Insights / 分析页 —— 收敛后的主要增长位：解释型内容 + 可引用数据
+# 三页共用一套轻量外壳，保持与榜单页同一视觉体系
+# ---------------------------------------------------------------------------
+INSIGHTS = [
+    ("app-store-fees", "App Store &amp; Google Play fees: what you actually keep"),
+    ("how-rankings-work", "How App Store and Google Play rankings are calculated"),
+    ("chart-history-us", "US App Store Top Free: chart history and movement"),
+]
+
+
+def _insight_page(slug: str, title: str, desc: str, body: str, jsonld: str,
+                  updated: str) -> str:
+    base = C.SITE["base_url"]
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>{html.escape(title)} — AppRank Index</title>
+<meta name="description" content="{html.escape(desc)}"/>
+<meta name="robots" content="index,follow"/>
+<link rel="canonical" href="{base}/insights/{slug}/"/>
+<script type="application/ld+json">{jsonld}</script>
+<style>{STYLE}</style>
+</head>
+<body>
+<header class="topbar"><div class="wrap">
+  <a class="brand" href="{base}/"><span class="brand-ico">A</span><span>AppRank<span class="brand-dot">.</span>Index</span></a>
+  <nav class="langnav" aria-label="Language"><a href="{base}/">English</a><a href="{base}/ko/">한국어</a><a href="{base}/ja/">日本語</a><a href="{base}/zh/">中文</a><a href="{base}/tr/">Türkçe</a></nav>
+</div></header>
+<main class="wrap">
+{body}
+</main>
+<footer><div class="wrap">
+  <div class="footer-brand">AppRank<span class="brand-dot">.</span>Index</div>
+  <p>Rankings sampled daily from the public <a href="https://github.com/e-hai/Appstore_Top_30" rel="nofollow">e-hai/Appstore_Top_30</a> dataset · updated {html.escape(updated)} ·
+  <a href="{base}/license/">data license</a></p>
+</div></footer>
+</body>
+</html>
+"""
+
+
+def _write_insight(slug: str, page: str, out_root: str) -> str:
+    d = Path(out_root, "insights", slug)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "index.html").write_text(page, encoding="utf-8")
+    return f"{C.SITE['base_url']}/insights/{slug}/"
+
+
+def _faq_html(items: list[tuple[str, str]]) -> str:
+    return "".join(
+        f"<details><summary>{html.escape(q)}</summary><p>{html.escape(a)}</p></details>"
+        for q, a in items
+    )
+
+
+def _faq_jsonld(items: list[tuple[str, str]]) -> dict:
+    return {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+            {"@type": "Question", "name": q,
+             "acceptedAnswer": {"@type": "Answer", "text": a}}
+            for q, a in items
+        ],
+    }
+
+
+def _article_jsonld(slug: str, headline: str, desc: str, date: str) -> dict:
+    return {
+        "@context": "https://schema.org",
+        "@type": "Article",
+        "headline": headline,
+        "description": desc,
+        "articleSection": "Insights",
+        "datePublished": date,
+        "dateModified": date,
+        "author": {"@type": "Organization", "name": C.SITE["name"]},
+        "publisher": {"@type": "Organization", "name": C.SITE["name"]},
+        "mainEntityOfPage": f"{C.SITE['base_url']}/insights/{slug}/",
+    }
+
+
+def write_fees_page(out_root: str, date: str) -> str:
+    """商店抽成页：把 30% / 15% 的真实差异算成钱，并解释三个临界值。"""
+    base = C.SITE["base_url"]
+    tk = "https://apprank-toolkit.pages.dev/tools/fee-calculator/"
+
+    rate_rows = [
+        ("Apple App Store", "30%", "Standard rate on paid apps and in-app purchases", "Default for every developer"),
+        ("Apple App Store", "15%", "Small Business Program", "At most $1M in prior-calendar-year proceeds"),
+        ("Apple App Store", "15%", "Auto-renewable subscriptions", "After 12 months of paid service, per subscriber"),
+        ("Google Play", "15%", "First $1M of annual earnings", "Automatic for all developers, resets each year"),
+        ("Google Play", "30%", "Earnings above $1M per year", "Only the portion over the threshold"),
+        ("Google Play", "15%", "Subscriptions", "From day one, no 12-month wait"),
+    ]
+    rate_html = "".join(
+        f"<tr><td><b>{s}</b></td><td>{r}</td><td>{w}</td><td>{n}</td></tr>"
+        for s, r, w, n in rate_rows
+    )
+
+    def play_net(monthly: float) -> float:
+        annual = monthly * 12
+        first = min(annual, 1_000_000)
+        over = max(annual - 1_000_000, 0)
+        return (first * 0.85 + over * 0.70) / 12
+
+    def money(x: float) -> str:
+        return f"${x:,.0f}"
+
+    levels = [1_000, 10_000, 50_000, 200_000]
+    net_rows = "".join(
+        f"<tr><td><b>{money(g)}</b></td><td>{money(g*0.70)}</td><td>{money(g*0.85)}</td>"
+        f"<td>{money(play_net(g))}</td><td>{money(g*0.85)}</td><td>{money(g*0.15)}</td></tr>"
+        for g in levels
+    )
+
+    faqs = [
+        ("Does Apple take 30% or 15%?",
+         "Both. 30% is the standard rate on paid apps and in-app purchases. 15% applies if you are in the Small Business Program, or after 12 months of paid service on a subscription."),
+        ("Is Google Play cheaper than the App Store?",
+         "Usually yes at small scale. Play charges 15% on the first $1M of annual earnings for every developer, and 15% on subscriptions from day one. Apple's 15% only applies under the Small Business Program or after a subscription's first year."),
+        ("Do subscriptions get a better rate?",
+         "On Google Play, yes immediately. On Apple, only after 12 months of paid service per subscriber; the first year is 30% unless the Small Business Program applies."),
+        ("Are these rates including tax?",
+         "No. Store commission applies to the price before VAT, GST or sales tax, and tax is collected and remitted separately. The net revenue figures here exclude tax entirely."),
+        ("Can a developer avoid the 30%?",
+         "Not for in-app sales of digital goods in most regions. Exceptions exist: reader apps, and in the US the 2025 Epic v. Apple injunction allows apps to link to an external web checkout without Apple commission. Rules are region-specific and change, so verify against the current program terms before building a model on them."),
+        ("Do you have data on what top apps actually earn?",
+         "We publish chart positions, not revenue. The Top Grossing charts are the closest public proxy for scale - see the US Top Grossing page - but store revenue is never disclosed."),
+    ]
+
+    body = f"""
+  <section class="hero">
+    <span class="hero-eyebrow">Insights · Revenue</span>
+    <h1>App store fees in 2026: 30%, 15%, and what you actually keep</h1>
+    <p class="hero-sub">Commission looks like two numbers. In practice there are six combinations, and the gap between the best and the worst is 15 points of revenue. Here is the rate table, the arithmetic, and the three thresholds that decide which rate you pay.</p>
+    <div class="meta-row">
+      <span class="meta-pill"><span class="dot"></span>Updated {html.escape(date)}</span>
+      <span class="meta-pill"><span class="dot"></span>Applies to App Store &amp; Google Play</span>
+      <span class="meta-pill"><span class="dot"></span>Independent analysis</span>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><div><h2>Which rate applies to you</h2>
+      <p class="panel-sub">Six combinations, in the order a growing developer hits them.</p></div></div>
+    <div class="table-scroll"><table class="rank"><thead><tr>
+      <th>Store</th><th>Rate</th><th>Program</th><th>When it applies</th></tr></thead>
+      <tbody>{rate_html}</tbody></table></div>
+    <p class="muted-sm">Rates refer to in-app digital goods and subscriptions. Physical goods, services and reader-app content sit outside these schedules.</p>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><div><h2>The same dollar, five ways</h2>
+      <p class="panel-sub">Net revenue after store commission, by monthly gross sales. Tax excluded.</p></div></div>
+    <div class="table-scroll"><table class="rank"><thead><tr>
+      <th>Monthly gross</th><th>Apple 30%</th><th>Apple SBP 15%</th><th>Play (tiered)</th><th>Play subs 15%</th><th>15% vs 30% swing</th></tr></thead>
+      <tbody>{net_rows}</tbody></table></div>
+    <p class="muted-sm">Play tiered = 15% up to $1M per year, 30% above. At $200k a month you are past the threshold and mixing both rates.</p>
+  </section>
+
+  <div class="two-col">
+    <section class="panel prose">
+      <h2>Three thresholds that decide everything</h2>
+      <p><b>1. $1M prior-year proceeds (Apple SBP).</b> The Small Business Program is not opt-in per app. It is based on total proceeds across your account in the previous calendar year. Cross it and the next year reverts to 30%, which cuts net revenue by 21% at the margin, not 15%.</p>
+      <p><b>2. 12 months of paid service (Apple subscriptions).</b> Apple charges 30% for the first year of a subscriber's paid service and 15% afterwards. A subscriber retained past month 13 is worth 21% more per month than a new one at the same price.</p>
+      <p><b>3. $1M annual earnings (Google Play).</b> Play gives everyone 15% on the first $1M each year, then 30%. Because it is annual and resets, a developer at $1.3M pays an effective ~26.5%, well below Apple's flat 30%, unless Apple's SBP applies.</p>
+    </section>
+    <section class="panel prose">
+      <h2>What this means for pricing</h2>
+      <p>The commission is a percentage of price, so it never changes your ranking. It changes what a ranking is worth. At 30%, a $4.99 subscription nets $3.49. At 15% it nets $4.24. That is 21% more revenue for the same chart position, which is often the entire margin of a small app.</p>
+      <p>Practical steps: check Small Business Program eligibility before you price, price subscriptions so month 13 is the profitable one, and treat Play's annual reset as a reason to keep revenue inside one account year where that is legitimate.</p>
+      <p>Run your own numbers in the <a href="{tk}">fee calculator</a>. It takes gross monthly revenue and returns net per store, per program, plus the annual difference.</p>
+    </section>
+  </div>
+
+  <section class="panel">
+    <div class="panel-head"><div><h2>Common questions</h2>
+      <p class="panel-sub">Short answers, with the caveats that matter.</p></div></div>
+    {_faq_html(faqs)}
+  </section>
+
+  <section class="panel prose">
+    <h2>Sources and limits</h2>
+    <p>Rates follow Apple's App Store commission schedule and Google Play's service fee schedule as published for 2026. Program rules and regional exceptions change, so confirm with the stores' current developer documentation before relying on them. This page is independent analysis, not legal or financial advice, and is not affiliated with Apple or Google.</p>
+    <p>Related: <a href="{base}/insights/how-rankings-work/">how rankings are calculated</a>, <a href="{base}/insights/chart-history-us/">US Top Free chart history</a>, <a href="{base}/license/">data license</a>.</p>
+  </section>
+"""
+    title = "App store fees in 2026: 30% vs 15%, and what you keep"
+    desc = ("Commission rates for the App Store and Google Play, the net revenue they leave at $1k-$200k monthly, "
+            "and the three thresholds - $1M Small Business Program, 12 months of subscription, $1M Play tier - that decide your rate.")
+    jsonld = json.dumps(_article_jsonld("app-store-fees", "App store fees in 2026: what you actually keep", desc, date))
+    return _write_insight("app-store-fees", _insight_page("app-store-fees", title, desc, body, jsonld, date), out_root)
+
+
+def write_rankings_page(out_root: str, date: str) -> str:
+    """排名机制解释页：只讲可公开验证的部分，不编造权重。"""
+    base = C.SITE["base_url"]
+    faqs = [
+        ("Does a higher rating get you a higher rank?",
+         "Not directly. Ratings correlate with installs because both scale together, but no published mechanism turns stars into position. Rating drops hurt conversion, which hurts installs, which is the actual path to rank."),
+        ("Do keywords and metadata drive Top Chart rank?",
+         "Metadata drives search visibility, a different surface. Top Charts follow install and revenue behaviour, not keyword density. Optimising metadata to chase chart rank is a category error."),
+        ("Can you buy a chart position?",
+         "You can buy installs, and install bursts do move charts, which is why both stores run manipulation detection and periodically purge suspicious rankings. Paid installs that do not retain usually produce a spike followed by a steeper fall than where you started."),
+        ("Why did my rank jump overnight with no install change?",
+         "Three usual causes: a competitor dropped out or was removed, a storefront-wide recalculation, or a featuring change. Charts are relative, so your position can improve because others moved."),
+        ("How often do the charts update?",
+         "Apple refreshes multiple times per day; Google Play rolls continuously. This site samples once per day through the public dataset, so intra-day movement is invisible here by design."),
+        ("Is a Top 30 cutoff representative?",
+         "It ranks leaders, it is not a census. Being 31st and being 300th look identical on a Top 30 page, so treat chart pages as evidence of who leads, never as evidence of who is absent."),
+    ]
+    body = f"""
+  <section class="hero">
+    <span class="hero-eyebrow">Insights · Mechanics</span>
+    <h1>How App Store and Google Play rankings are actually calculated</h1>
+    <p class="hero-sub">Neither store publishes a formula. Both describe the signal families they use, and the charts themselves reveal how they behave. This is what is publicly stated, what the data shows, and which common beliefs about ranking are simply wrong.</p>
+    <div class="meta-row">
+      <span class="meta-pill"><span class="dot"></span>Updated {html.escape(date)}</span>
+      <span class="meta-pill"><span class="dot"></span>Top Free · Paid · Grossing</span>
+    </div>
+  </section>
+
+  <section class="panel prose">
+    <h2>What the stores say</h2>
+    <p><b>Apple</b> describes its charts as reflecting a combination of download volume, revenue, engagement and editorial curation, weighted per chart and refreshed throughout the day. Apple does not publish weights, and the mix is adjusted over time, including anti-manipulation adjustments that are never documented.</p>
+    <p><b>Google Play</b> describes Top Charts as based on installs and engagement over a recent window, with separate surfaces for trending and editorial collections. Play's charts also refresh on a rolling basis rather than at a fixed hour.</p>
+    <p>The practical consequence: any figure claiming "rank = 40% downloads + 30% revenue" is an estimate from third-party observation, not a store disclosure. Treat the weights as unknowable and the signal families as knowable.</p>
+  </section>
+
+  <div class="two-col">
+    <section class="panel prose">
+      <h2>The signals that can move you</h2>
+      <p><b>Install velocity.</b> Rank tracks the rate of new installs in a recent window, not the total. A launch spike lifts you faster than a year of steady installs, and decays just as fast.</p>
+      <p><b>Revenue per install.</b> This is why the Grossing chart looks nothing like the Free chart: a subscription app with a fraction of the installs can outrank a mass-market game on revenue.</p>
+      <p><b>Retention and engagement.</b> Stores see opens, session depth and uninstalls. High uninstall rates cap how far a download burst carries you.</p>
+      <p><b>Ratings volume and recency.</b> Rating counts correlate with rank, mostly because they track install scale. Ratings are a symptom, not a lever.</p>
+      <p><b>Editorial featuring.</b> A Today tab or Play editorial placement produces a visible, dated jump that no organic factor explains.</p>
+    </section>
+    <section class="panel prose">
+      <h2>Why your position differs by market</h2>
+      <p>Charts are computed per storefront, so "top 10 in the US" and "top 10 in Vietnam" are unrelated achievements. Small storefronts need far fewer installs to reach the top, which is why localized listings often rank higher than the same app does in the US.</p>
+      <p>Genre charts are a subset of the same computation: apps inside a category compete only with each other. A Games chart position is easier to reach than an overall Top Free position, and usually converts better for genre-specific search.</p>
+      <p>Our pages mirror that structure: <a href="{base}/app_store/us/top/free/">US Top Free</a>, <a href="{base}/app_store/us/top/free/6014/">US Games</a>, <a href="{base}/ja/app_store/jp/top/free/">Japan Top Free</a>.</p>
+    </section>
+  </div>
+
+  <section class="panel prose">
+    <h2>Reading a snapshot correctly</h2>
+    <p>Every page here is a once-a-day sample of the official feed, not a live tick. That matters for three fields.</p>
+    <p><b>Position.</b> The rank at sample time. A page dated {html.escape(date)} shows that day's chart, which may already have moved by the time you read it.</p>
+    <p><b>Change.</b> The difference against the previous sample. "New" means the app was not in the previous sample's Top 30, usually a genuine new entry and occasionally a re-entry after dropping out.</p>
+    <p><b>Average and volatility.</b> Where we show an app's mean position and standard deviation over a window, that describes how stable its chart presence has been, not how good the app is. A low average with high deviation means spike and fade.</p>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><div><h2>Myths worth dropping</h2>
+      <p class="panel-sub">Each is repeated constantly, and none is supported by store documentation.</p></div></div>
+    {_faq_html(faqs)}
+  </section>
+
+  <section class="panel prose">
+    <h2>Where to go next</h2>
+    <p>If you are modelling revenue at a given chart position, start with <a href="{base}/insights/app-store-fees/">store fees</a>. To see how positions actually move over time, the <a href="{base}/insights/chart-history-us/">US Top Free history</a> traces three months of movement. Reuse terms are on the <a href="{base}/license/">license page</a>.</p>
+  </section>
+"""
+    title = "How App Store & Google Play rankings are calculated"
+    desc = ("What Apple and Google actually disclose about chart ranking, the install, revenue and engagement signals that move "
+            "positions, why ranks differ by market and genre, and six ranking myths the stores never support.")
+    jsonld = json.dumps(_article_jsonld("how-rankings-work", "How App Store and Google Play rankings are calculated", desc, date))
+    return _write_insight("how-rankings-work", _insight_page("how-rankings-work", title, desc, body, jsonld, date), out_root)
+
+
+def write_history_page(out_root: str, date: str, rows: list[dict], trend: dict) -> str:
+    """US Top Free 榜单历史：用真实 trend 数据算留存、涨跌与新晋。"""
+    base = C.SITE["base_url"]
+    tr = trend.get("trends", {})
+    all_dates = sorted({p["date"] for s in tr.values() for p in s if p.get("date")})
+    first_date = all_dates[0] if all_dates else date
+    last_date = all_dates[-1] if all_dates else date
+    # 上游 trend 里含个别孤立采样（与后续有 30 天以上断档），窗口以密集段起点为准，
+    # 否则首末涨跌会被一个 50 天前的锚点污染。
+    dense_start = last_date
+    for a, b in zip(all_dates, all_dates[1:]):
+        if (datetime.strptime(b, "%Y-%m-%d") - datetime.strptime(a, "%Y-%m-%d")).days > 7:
+            dense_start = b
+    dense_dates = [d for d in all_dates if d >= dense_start]
+    tracked = len(tr)
+    cur = {r.get("app_id"): r for r in rows}
+    rank_now = {a: (r.get("curr_rank") or 999) for a, r in cur.items()}
+
+    stable = []
+    for app_id, series in tr.items():
+        pts = [p for p in series if p.get("best_rank") and p.get("date", "") >= dense_start]
+        if len(pts) < 3:
+            continue
+        top10 = sum(1 for p in pts if p["best_rank"] <= 10)
+        best = min(p["best_rank"] for p in pts)
+        stable.append({
+            "app_id": app_id,
+            "name": pts[-1].get("name") or cur.get(app_id, {}).get("name", ""),
+            "top10": top10,
+            "best": best,
+            "seen": len(pts),
+            "cur": rank_now.get(app_id, 999),
+            "series": pts,
+        })
+    stable.sort(key=lambda x: (-x["top10"], x["best"]))
+
+    movers = [s for s in stable if s["seen"] >= 6 and s["cur"] <= 100]
+    for s in movers:
+        s["delta"] = s["series"][-1]["best_rank"] - s["series"][0]["best_rank"]
+    risers = sorted([m for m in movers if m["delta"] < 0], key=lambda x: x["delta"])[:8]
+    fallers = sorted([m for m in movers if m["delta"] > 0], key=lambda x: -x["delta"])[:8]
+
+    cutoff = (datetime.strptime(last_date, "%Y-%m-%d") - timedelta(days=7)).strftime("%Y-%m-%d")
+    fresh = [s for s in stable if s["series"][0]["date"] >= cutoff]
+    fresh.sort(key=lambda x: x["cur"])
+
+    def app_cell(s):
+        r = cur.get(s["app_id"], {})
+        initial = html.escape((s["name"] or "?")[:1].upper())
+        return (f'<td><div class="app-cell"><span class="app-logo">{initial}</span><div>'
+                f'<div class="app-name">{html.escape(s["name"] or "—")}</div>'
+                f'<div class="app-dev">{html.escape(r.get("developer", "—"))}</div></div></div></td>')
+
+    def badge(n):
+        if n <= 999:
+            return f'<span class="rk">{n}</span>'
+        return '<span class="move flat">out</span>'
+
+    stable_rows = "".join(
+        f"<tr>{app_cell(s)}<td>{s['top10']}</td><td>{badge(s['best'])}</td>"
+        f"<td>{s['seen']}</td><td>{badge(s['cur'])}</td>"
+        f"<td>{trend_svg(s['series'], width=240, height=64, uid='h' + s['app_id'])}</td></tr>"
+        for s in stable[:15]
+    )
+    riser_rows = "".join(
+        f"<tr>{app_cell(s)}<td><span class=\"move up\">▲ {abs(s['delta'])}</span></td>"
+        f"<td>{badge(s['series'][0]['best_rank'])} → {badge(s['series'][-1]['best_rank'])}</td>"
+        f"<td>{badge(s['cur'])}</td></tr>"
+        for s in risers
+    ) or '<tr class="empty-row"><td colspan="4">No qualifying movement in this window.</td></tr>'
+    faller_rows = "".join(
+        f"<tr>{app_cell(s)}<td><span class=\"move down\">▼ {s['delta']}</span></td>"
+        f"<td>{badge(s['series'][0]['best_rank'])} → {badge(s['series'][-1]['best_rank'])}</td>"
+        f"<td>{badge(s['cur'])}</td></tr>"
+        for s in fallers
+    ) or '<tr class="empty-row"><td colspan="4">No qualifying movement in this window.</td></tr>'
+    fresh_rows = "".join(
+        f"<tr>{app_cell(s)}<td>{html.escape(s['series'][0]['date'])}</td>"
+        f"<td>{badge(s['best'])}</td><td>{badge(s['cur'])}</td></tr>"
+        for s in fresh[:12]
+    ) or '<tr class="empty-row"><td colspan="4">No new entries in the last 7 days.</td></tr>'
+
+    longest = stable[0] if stable else None
+    longest_name = html.escape(longest["name"]) if longest else "—"
+    longest_top10 = longest["top10"] if longest else 0
+
+    body = f"""
+  <section class="hero">
+    <span class="hero-eyebrow">Insights · Chart history</span>
+    <h1>US App Store Top Free: what changed, {html.escape(dense_start)} to {html.escape(last_date)}</h1>
+    <p class="hero-sub">Roughly one month of near-daily Top 30 samples, compressed into what changed: who held a top-10 place, who climbed, who faded, and which apps are new to the chart this week. Most free sites give you the table; this page gives you the movement.</p>
+    <div class="meta-row">
+      <span class="meta-pill"><span class="dot"></span>Window {html.escape(dense_start)} → {html.escape(last_date)}</span>
+      <span class="meta-pill"><span class="dot"></span>{len(dense_dates)} daily samples</span>
+      <span class="meta-pill"><span class="dot"></span>Storefront: United States</span>
+    </div>
+  </section>
+
+  <div class="stat-grid">
+    <div class="stat"><div class="stat-k">Apps tracked</div><div class="stat-v accent">{tracked}</div>
+      <div class="stat-s">in the Top 30 at least once</div></div>
+    <div class="stat"><div class="stat-k">Samples</div><div class="stat-v">{len(dense_dates)}</div>
+      <div class="stat-s">{html.escape(dense_start)} → {html.escape(last_date)}</div></div>
+    <div class="stat"><div class="stat-k">Longest top-10 run</div>
+      <div class="stat-v" style="font-size:1.0rem">{longest_name}</div>
+      <div class="stat-s">{longest_top10} samples inside the top 10</div></div>
+    <div class="stat"><div class="stat-k">New this week</div><div class="stat-v">{len(fresh)}</div>
+      <div class="stat-s">first seen since {html.escape(cutoff)}</div></div>
+  </div>
+
+  <section class="panel">
+    <div class="panel-head"><div><h2>Most consistent top-10 presence</h2>
+      <p class="panel-sub">Ordered by samples spent inside the top 10. The sparkline is best position per sample, rank axis inverted.</p></div></div>
+    <div class="table-scroll"><table class="rank"><thead><tr>
+      <th>App</th><th>Samples in top 10</th><th>Best</th><th>Samples</th><th>Today</th><th>Trajectory</th>
+      </tr></thead><tbody>{stable_rows}</tbody></table></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><div><h2>New entries this week</h2>
+      <p class="panel-sub">Apps whose first sample falls inside the last seven days: the earliest signal that a launch or a featuring push is working.</p></div></div>
+    <div class="table-scroll"><table class="rank"><thead><tr>
+      <th>App</th><th>First seen</th><th>Best since</th><th>Today</th></tr></thead>
+      <tbody>{fresh_rows}</tbody></table></div>
+  </section>
+
+  <div class="two-col">
+    <section class="panel">
+      <div class="panel-head"><div><h2>Biggest climbs</h2>
+        <p class="panel-sub">First vs latest best position, apps with 6+ samples still in the top 100.</p></div></div>
+      <div class="table-scroll"><table class="rank"><thead><tr>
+        <th>App</th><th>Gain</th><th>Window</th><th>Today</th></tr></thead><tbody>{riser_rows}</tbody></table></div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><div><h2>Biggest fades</h2>
+        <p class="panel-sub">Same comparison, ranked by loss of position.</p></div></div>
+      <div class="table-scroll"><table class="rank"><thead><tr>
+        <th>App</th><th>Loss</th><th>Window</th><th>Today</th></tr></thead><tbody>{faller_rows}</tbody></table></div>
+    </section>
+  </div>
+
+  <section class="panel prose">
+    <h2>How to read this</h2>
+    <p>Each point is the app's <b>best</b> position recorded on a sampled day, so the line shows improvement or withdrawal, never intra-day swings. "Days in top 10" counts samples, not consecutive days: an app that enters, leaves and re-enters still accumulates the total.</p>
+    <p><b>Why the window starts at {html.escape(dense_start)}.</b> The upstream series carries one isolated sample on {html.escape(first_date)} and then a 50-day gap. Including it would make every "first vs latest" comparison measure a change across that gap rather than recent movement, so this page uses only the contiguous run of {len(dense_dates)} samples.</p>
+    <p>The window starts where the data starts, not where an app launched. An app that has existed for years but only appears late in the window was below the Top 30 cutoff, not new to the store.</p>
+    <p>Live pages: <a href="{base}/app_store/us/top/free/">US Top Free today</a>, <a href="{base}/app_store/us/top/grossing/">US Top Grossing</a>. Mechanics behind these numbers: <a href="{base}/insights/how-rankings-work/">how rankings are calculated</a>. Reuse terms: <a href="{base}/license/">data license</a>.</p>
+  </section>
+"""
+    title = f"US App Store Top Free chart history ({dense_start} to {last_date})"
+    desc = (f"{tracked} apps across {len(dense_dates)} near-daily samples of the US App Store Top Free chart: top-10 persistence, "
+            f"biggest climbers and fades, and new entries this week.")
+    ds = {
+        "@context": "https://schema.org",
+        "@type": "Dataset",
+        "name": "US App Store Top Free - chart history",
+        "description": desc,
+        "temporalCoverage": f"{dense_start}/{last_date}",
+        "spatialCoverage": "US",
+        "isAccessibleForFree": True,
+        "license": f"{base}/license/",
+        "creator": {"@type": "Organization", "name": C.SITE["name"]},
+        "variableMeasured": ["chart position", "days in top 10", "rank change"],
+    }
+    jsonld = json.dumps(ds)
+    return _write_insight("chart-history-us",
+                          _insight_page("chart-history-us", title, desc, body, jsonld, date), out_root)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="site")
@@ -1291,6 +1751,17 @@ def main():
     all_urls = home_pages + [u for lang in ["en"] + L.NON_EN_LANGS for u in urls_by_lang[lang]]
     write_license(out, date)
     all_urls.append((f"{C.SITE['base_url']}/license/", date))
+
+    # ---- 分析页（收敛后的主要增长位；仅英文，均进 sitemap）----
+    us_free_rows, us_free_trend = [], {"trends": {}}
+    for (store_, market_, ch_, genre_), data_ in fetched:
+        if store_ == "app_store" and market_ == "us" and ch_ == "free" and not genre_:
+            us_free_rows = data_.get("rows", [])
+            us_free_trend = trend_cache.get("app_store:us:free", {"trends": {}})
+    for slug, fn in (("app-store-fees", write_fees_page),
+                     ("how-rankings-work", write_rankings_page)):
+        all_urls.append((fn(out, date), date))
+    all_urls.append((write_history_page(out, date, us_free_rows, us_free_trend), date))
     write_sitemap(all_urls, out)
     write_robots(out)
     write_not_found(out)
