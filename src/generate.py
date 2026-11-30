@@ -659,7 +659,7 @@ TPL = """<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>{title}</title>
 <meta name="description" content="{description}"/>
-<meta name="robots" content="index,follow"/>
+<meta name="robots" content="{robots}"/>
 <link rel="canonical" href="{canonical}"/>
 {hreflang}
 <script type="application/ld+json">{jsonld}</script>
@@ -840,6 +840,7 @@ def render_page(lang, store, market, chart, date, genre, rows, trend, insights,
               .replace("__S_SEGNEW__", json.dumps(T["seg_new"], ensure_ascii=False)))
 
     page = TPL.format(
+        robots=("index,follow" if C.is_indexable(url) else "noindex,follow,noarchive"),
         html_lang=T["html_lang"], title=html.escape(title), description=html.escape(description),
         canonical=url, hreflang=hl, jsonld=jsonld, style=STYLE, app_js=app_js,
         home_url=home_url(lang), lang_label=html.escape(T["lang_label"]), lang_nav=nav,
@@ -995,6 +996,8 @@ def write_homepage(lang, urls: list[tuple[str, str]], out_root: str, date: str):
     return str(dest)
 
 def write_sitemap(urls: list[tuple[str, str]], out_root: str):
+    # 收敛（2026-11-30）：sitemap 只保留收录白名单内的 URL，其余页面 noindex 且不进 sitemap
+    urls = [(u, d) for u, d in urls if C.is_indexable(u)]
     lines = ['<?xml version="1.0" encoding="UTF-8"?>',
              '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
              'xmlns:xhtml="http://www.w3.org/1999/xhtml">']
@@ -1297,14 +1300,16 @@ def main():
     if errs:
         print(f"[!] hreflang issues ({len(errs)}):", errs[:5], file=sys.stderr)
 
-    print(f"\n[done] {len(all_urls)} URLs in sitemap; {rendered} pages rendered/updated; "
+    indexed = [u for u, _ in all_urls if C.is_indexable(u)]
+    print(f"\n[done] {len(indexed)}/{len(all_urls)} URLs indexable & in sitemap; {rendered} pages rendered/updated; "
           f"{skipped} unchanged skipped → {out}/")
 
-    if changed_urls and not args.no_indexnow:
+    submit_urls = [u for u in changed_urls if C.is_indexable(u)]
+    if submit_urls and not args.no_indexnow:
         key_file = INC.write_key_file(out, C.INDEXNOW_KEY)
         if key_file:
             print(f"[i] IndexNow key file written: {key_file} (deploy it with the site)")
-        res = INC.submit_indexnow(changed_urls, C.INDEXNOW_KEY)
+        res = INC.submit_indexnow(submit_urls, C.INDEXNOW_KEY)
         print(f"[indexnow] {res}")
     elif changed_urls:
         print(f"[indexnow] skipped by flag; {len(changed_urls)} URLs would be submitted.")

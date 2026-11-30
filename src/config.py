@@ -156,6 +156,44 @@ SITE = {
 }
 
 # ---------------------------------------------------------------------------
+# 收录白名单（2026-11-30 收敛）
+# 背景：540 条模板化榜单页在 GSC 里只进了 1 页，且稀释抓取预算。
+# 策略：只有下列路径保持 index 并进 sitemap，其余页面照常可访问但 noindex,follow。
+# 回滚方式：把本集合调宽（或清空 IS_INDEX_NARROWED）后重新构建部署。
+# ---------------------------------------------------------------------------
+INDEX_ALLOW_PATHS = {
+    # 站点骨架
+    "/", "/ko/", "/ja/", "/zh/", "/tr/", "/license/",
+    # App Store 免费榜 · 12 个优先市场
+    "/app_store/us/top/free/", "/app_store/gb/top/free/", "/app_store/de/top/free/",
+    "/app_store/jp/top/free/", "/app_store/kr/top/free/", "/app_store/ca/top/free/",
+    "/app_store/au/top/free/", "/app_store/br/top/free/", "/app_store/id/top/free/",
+    "/app_store/mx/top/free/", "/app_store/vn/top/free/", "/app_store/in/top/free/",
+    # Google Play 免费榜 · 同 12 市场
+    "/play/us/top/free/", "/play/gb/top/free/", "/play/de/top/free/",
+    "/play/jp/top/free/", "/play/kr/top/free/", "/play/ca/top/free/",
+    "/play/au/top/free/", "/play/br/top/free/", "/play/id/top/free/",
+    "/play/mx/top/free/", "/play/vn/top/free/", "/play/in/top/free/",
+    # 美国标杆页
+    "/app_store/us/top/grossing/", "/app_store/us/top/paid/",
+    "/app_store/us/top/free/6014/", "/play/us/top/grossing/",
+    "/play/us/top/free/GAME/",
+    # 本地化页（小市场长尾）
+    "/ja/app_store/jp/top/free/", "/ja/app_store/jp/top/free/6014/",
+    "/ja/play/jp/top/free/", "/ko/app_store/kr/top/free/",
+    "/ko/play/kr/top/free/", "/zh/app_store/hk/top/free/",
+    "/zh/app_store/tw/top/free/", "/tr/app_store/tr/top/free/",
+}
+
+def is_indexable(url: str) -> bool:
+    """URL 是否在收录白名单内（路径级比较，忽略域名与末尾差异）。"""
+    path = url.split("://", 1)[-1]
+    path = path[path.find("/"):] if "/" in path else "/"
+    if not path.endswith("/") and path:
+        path += "/"
+    return path in INDEX_ALLOW_PATHS
+
+# ---------------------------------------------------------------------------
 # 每页"实质变化"判定阈值 —— 用于增量更新，避免伪更新
 # ---------------------------------------------------------------------------
 CHANGE_THRESHOLDS = {
