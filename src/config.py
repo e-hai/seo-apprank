@@ -141,7 +141,7 @@ GENRE_BY_STORE = {
 
 # IndexNow 设置（提交给参与协议的引擎，主要是 Bing / Yandex / Naver 等）
 # 注意：Google 不在 IndexNow 参与列表，Google 收录仍靠 sitemap + GSC。
-INDEXNOW_KEY = ""  # 上线前生成 32 位十六进制 key；并在站点根目录放置 {key}.txt
+INDEXNOW_KEY = "8cab2ce9d11c9e82c132fde459135628"  # 上线前生成 32 位十六进制 key；并在站点根目录放置 {key}.txt
 INDEXNOW_ENDPOINT = "https://api.indexnow.org/indexnow"
 
 # 站点域名：默认 Cloudflare Pages 免费域名，可用环境变量 SITE_BASE_URL 覆盖。

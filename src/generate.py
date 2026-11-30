@@ -2222,10 +2222,11 @@ def main():
           f"{skipped} unchanged skipped → {out}/")
 
     submit_urls = [u for u in changed_urls if C.is_indexable(u)]
-    if submit_urls and not args.no_indexnow:
+    # key 文件必须每次构建都存在：Pages 每次部署的是整份产物目录，缺了它 IndexNow 校验会失效
+    if C.INDEXNOW_KEY:
         key_file = INC.write_key_file(out, C.INDEXNOW_KEY)
-        if key_file:
-            print(f"[i] IndexNow key file written: {key_file} (deploy it with the site)")
+        print(f"[i] IndexNow key file written: {key_file}")
+    if submit_urls and not args.no_indexnow:
         res = INC.submit_indexnow(submit_urls, C.INDEXNOW_KEY)
         print(f"[indexnow] {res}")
     elif changed_urls:
