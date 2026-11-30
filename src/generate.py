@@ -1859,8 +1859,9 @@ def write_games_page(out_root: str, date: str, fetched) -> str:
   </section>
 
   <section class="panel prose">
-    <h2>Why games dominance is a trap for new apps</h2>
-    <p>Games fill a large share of overall top slots because they optimise for install velocity, which is what the chart measures. A non-game app competing on the same signal is competing against studios that buy installs at scale — a race with a known, expensive price.</p>
+    <h2>Games are neither dominant nor absent</h2>
+    <p>On this sample games hold <b>{len(inside_as) + len(inside_gp)} of 60</b> US top-free slots: {len(inside_as)} on the App Store and {len(inside_gp)} on Google Play. That contradicts the common claim that the charts are mostly games. In the US the overall free chart is led by social, AI assistant and shopping apps whose install velocity dwarfs a typical game launch; the games chart itself is a separate, smaller arena.</p>
+    <p>What this means practically: a new game is competing against other games for the genre chart, not against TikTok for the overall chart. A non-game app that tries to win the overall chart is competing on install velocity against studios that buy installs at scale — a race with a known, expensive price.</p>
     <p>The practical answer is not to fight for the overall chart. Genre and category charts, plus smaller storefronts, are where a mid-sized app can hold a visible position: <a href="{base}/app_store/us/top/free/6014/">US Games</a> versus <a href="{base}/app_store/us/top/free/">US Top Free</a>, and <a href="{base}/ja/app_store/jp/top/free/">Japan</a> versus the US for the same title.</p>
     <p>Repeat leaders are worth watching: the same game holding position 1 in three or more markets is usually a global launch with synchronized featuring, not a regional hit. <a href="{base}/insights/how-rankings-work/">How the rank is computed</a> explains the signals behind both cases.</p>
   </section>
